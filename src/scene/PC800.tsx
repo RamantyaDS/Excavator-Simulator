@@ -87,11 +87,17 @@ function ram(barrel: THREE.Object3D, rod: THREE.Object3D, a: THREE.Vector3, b: T
 const UNIT = new THREE.CylinderGeometry(1, 1, 1, 16);
 
 // ---------- undercarriage ----------
+// The track loop round the idler (front) and the sprocket (rear): shoe centres on a racetrack of radius R about the
+// wheel centres at height yC. The chain (links, bushings) runs on the inside of the shoes; the rollers ride on it.
 const TR = { R: 0.64, yC: 0.68, half: SPEC.tumbler / 2 + 0.05 };
 const LOOP = 2 * (TR.half * 2) + 2 * Math.PI * TR.R;
+const PITCH = LOOP / SPEC.shoesPerSide;
+/** Where the chain's inner face runs: the rollers, idler and sprocket rims touch it. */
+const CHAIN_IN = 0.15;
 export const trackRun = { l: 0, r: 0 };
 function onLoop(s: number): [number, number, number] {
-  // returns z, y, angle along the loop: bottom run forward, idler, top run back, sprocket
+  // returns z, y and the shoe's turn about x: bottom run forward, round the idler, top run back, round the sprocket.
+  // The turn is such that the grousers always point away from the loop (down on the ground, up on the top run).
   s = ((s % LOOP) + LOOP) % LOOP;
   const L = TR.half * 2;
   if (s < L) return [-TR.half + s, TR.yC - TR.R, 0];
@@ -99,45 +105,59 @@ function onLoop(s: number): [number, number, number] {
   const arc = Math.PI * TR.R;
   if (s < arc) {
     const a = s / TR.R;
-    return [TR.half + Math.sin(a) * TR.R, TR.yC - Math.cos(a) * TR.R, a];
+    return [TR.half + Math.sin(a) * TR.R, TR.yC - Math.cos(a) * TR.R, -a];
   }
   s -= arc;
-  if (s < L) return [TR.half - s, TR.yC + TR.R, Math.PI];
+  if (s < L) return [TR.half - s, TR.yC + TR.R, -Math.PI];
   s -= L;
   const a = s / TR.R;
-  return [-TR.half - Math.sin(a) * TR.R, TR.yC + Math.cos(a) * TR.R, Math.PI + a];
+  return [-TR.half - Math.sin(a) * TR.R, TR.yC + Math.cos(a) * TR.R, -Math.PI - a];
+}
+
+/** One track shoe with its piece of chain, centred on the loop: outward is −y, along the loop is +z. */
+function shoeGeometry() {
+  const p = PITCH;
+  const W = 0.61;
+  const cylX = (r: number, l: number, seg = 10) => new THREE.CylinderGeometry(r, r, l, seg).rotateZ(Math.PI / 2);
+  const parts = [
+    // the plate, slightly shorter than the pitch so the shoes show their joints, with a chamfered end
+    new THREE.BoxGeometry(W, 0.032, p - 0.02).translate(0, -0.04, 0),
+    new THREE.BoxGeometry(W, 0.02, 0.03).rotateX(0.5).translate(0, -0.032, p / 2 - 0.02),
+    // two grousers across the plate
+    new THREE.BoxGeometry(W, 0.05, 0.028).translate(0, -0.08, -p * 0.26),
+    new THREE.BoxGeometry(W, 0.042, 0.024).translate(0, -0.076, p * 0.2),
+    // the chain: a pair of links (taller at the middle where the rollers ride), the bushing joining them to the next
+    // pair, the pin ends showing outside the links
+    ...[-1, 1].flatMap((sd) => [
+      new THREE.BoxGeometry(0.07, 0.1, p + 0.015).translate(sd * 0.18, 0.04, 0),
+      new THREE.BoxGeometry(0.07, 0.04, p * 0.55).translate(sd * 0.18, 0.105, 0),
+      cylX(0.034, 0.03, 8).translate(sd * 0.232, 0.045, p / 2),
+    ]),
+    cylX(0.05, 0.3, 10).translate(0, 0.045, p / 2),
+    // the shoe bolts (four nuts on the plate inside the links)
+    ...[-0.1, 0.1].flatMap((x) => [-0.06, 0.06].map((z) => new THREE.BoxGeometry(0.03, 0.018, 0.03).translate(x, -0.016, z))),
+  ];
+  return mergeBoxes(parts);
 }
 
 function Track({ side }: { side: number }) {
   const shoes = useRef<THREE.InstancedMesh>(null);
   const n = SPEC.shoesPerSide;
-  const geo = useMemo(() => {
-    // shoe plate with two grousers
-    const parts = [
-      new THREE.BoxGeometry(0.61, 0.045, 0.24),
-      new THREE.BoxGeometry(0.61, 0.055, 0.035).translate(0, -0.047, -0.065),
-      new THREE.BoxGeometry(0.61, 0.045, 0.03).translate(0, -0.042, 0.055),
-      // links (the chain the rollers run on) and the pin bosses
-      new THREE.BoxGeometry(0.07, 0.11, 0.26).translate(-0.15, 0.075, 0),
-      new THREE.BoxGeometry(0.07, 0.11, 0.26).translate(0.15, 0.075, 0),
-      new THREE.CylinderGeometry(0.045, 0.045, 0.42, 8).rotateZ(Math.PI / 2).translate(0, 0.08, 0.12),
-      // bolt heads
-      ...[-0.22, -0.08, 0.08, 0.22].map((x) => new THREE.BoxGeometry(0.035, 0.02, 0.035).translate(x, 0.03, 0.04)),
-    ];
-    const g = new THREE.BufferGeometry();
-    const merged = mergeBoxes(parts);
-    g.copy(merged);
-    return g;
-  }, []);
+  const geo = useMemo(shoeGeometry, []);
   const m = useMemo(() => new THREE.Matrix4(), []);
   const q = useMemo(() => new THREE.Quaternion(), []);
   const ax = useMemo(() => new THREE.Vector3(1, 0, 0), []);
+  const v = useMemo(() => new THREE.Vector3(), []);
+  const one = useMemo(() => new THREE.Vector3(1, 1, 1), []);
+  const last = useRef(NaN);
   useFrame(() => {
     const run = side > 0 ? trackRun.l : trackRun.r;
+    if (run === last.current) return;
+    last.current = run;
     for (let i = 0; i < n; i++) {
-      const [z, y, a] = onLoop(-run + (i * LOOP) / n);
-      q.setFromAxisAngle(ax, a);
-      m.compose(new THREE.Vector3(0, y, z), q, new THREE.Vector3(1, 1, 1));
+      // the bottom run stays put on the ground while the machine moves: the loop runs backwards
+      const [z, y, a] = onLoop(-run + i * PITCH);
+      m.compose(v.set(0, y, z), q.setFromAxisAngle(ax, a), one);
       shoes.current!.setMatrixAt(i, m);
     }
     shoes.current!.instanceMatrix.needsUpdate = true;
@@ -149,7 +169,7 @@ function mergeBoxes(gs: THREE.BufferGeometry[]) {
   const pos: number[] = [];
   const nor: number[] = [];
   for (const g0 of gs) {
-    const g = g0.toNonIndexed();
+    const g = g0.index ? g0.toNonIndexed() : g0;
     pos.push(...(g.attributes.position.array as Float32Array));
     nor.push(...(g.attributes.normal.array as Float32Array));
   }
@@ -159,50 +179,106 @@ function mergeBoxes(gs: THREE.BufferGeometry[]) {
   return g;
 }
 
+/** A roller: a tread with a flange each side (the flanges run outside the chain's links), its shaft and bosses. */
+function Roller({ z, y, r, top = false }: { z: number; y: number; r: number; top?: boolean }) {
+  return (
+    <group position={[0, y, z]}>
+      <Cyl r={r} l={0.3} axis="x" m={K.steel} seg={16} />
+      {[-1, 1].map((sd) => (
+        <Cyl key={sd} r={r + 0.035} l={0.045} axis="x" m={K.steel} seg={18} position={[sd * 0.24, 0, 0]} />
+      ))}
+      <Cyl r={0.05} l={0.62} axis="x" m={K.black} seg={8} />
+      {!top && [-1, 1].map((sd) => <Box key={'m' + sd} s={[0.06, 0.14, 0.2]} m={K.under} position={[sd * 0.3, 0.1, 0]} />)}
+    </group>
+  );
+}
+
 function TrackFrame() {
-  // rollers, idler, sprocket, frame, guards (static, baked)
+  // the track frame (a box girder with sloped ends), lower rollers and the full-length guard under it, carrier rollers
+  // on brackets on top, the idler with its yoke and recoil spring housing at the front, the sprocket and travel motor
+  // at the rear. Left side as drawn (+x outward); the right is its mirror. Static, baked.
+  const yBot = TR.yC - TR.R + CHAIN_IN; // inner face of the bottom run
+  const yTop = TR.yC + TR.R - CHAIN_IN; // inner face of the top run
+  const fz0 = -TR.half + 0.62;
+  const fz1 = TR.half - 0.78;
+  const frame = useMemo(
+    () =>
+      profile(
+        [
+          [fz0, yBot + 0.32],
+          [fz1, yBot + 0.32],
+          [fz1 + 0.34, TR.yC - 0.05],
+          [fz1 + 0.34, TR.yC + 0.24],
+          [fz1 - 0.1, yTop - 0.17],
+          [fz0 + 0.25, yTop - 0.17],
+          [fz0 - 0.08, TR.yC + 0.18],
+          [fz0 - 0.08, TR.yC - 0.12],
+        ],
+        0.46,
+        0.03,
+      ),
+    [fz0, fz1, yBot, yTop],
+  );
+  const rollers = SPEC.trackRollers;
   return (
     <group>
-      <Box s={[0.5, 0.62, SPEC.tumbler - 0.3]} m={K.under} position={[0, 0.7, 0]} />
-      <Box s={[0.62, 0.08, SPEC.tumbler + 0.2]} m={K.under} position={[0, 1.06, 0]} />
-      {/* full-length roller guard */}
-      {[-1, 1].map((s) => (
-        <Box key={s} s={[0.03, 0.34, SPEC.tumbler - 0.2]} m={K.black} position={[s * 0.33, 0.33, 0]} />
+      <mesh geometry={frame} material={K.under} castShadow receiveShadow />
+      {/* a ridge down the top and lightening holes in the side plates */}
+      <Box s={[0.5, 0.05, fz1 - fz0 - 0.2]} m={K.under} position={[0, yTop - 0.15, (fz0 + fz1) / 2 - 0.05]} />
+      {[-1.25, 0, 1.25].map((z) => (
+        <Cyl key={z} r={0.11} l={0.48} axis="x" m={K.black} position={[0, TR.yC + 0.02, z]} seg={14} />
       ))}
-      {Array.from({ length: SPEC.trackRollers }, (_, i) => (
-        <Cyl key={i} r={0.13} l={0.56} axis="x" m={K.steel} position={[0, TR.yC - TR.R + 0.17, -SPEC.tumbler / 2 + 0.35 + (i * (SPEC.tumbler - 0.7)) / (SPEC.trackRollers - 1)]} seg={14} />
+      {/* lower rollers on the chain, the full-length roller guard over their outer ends */}
+      {Array.from({ length: rollers }, (_, i) => (
+        <Roller key={i} z={-TR.half + 0.62 + (i * (TR.half * 2 - 1.24)) / (rollers - 1)} y={yBot + 0.13} r={0.12} />
       ))}
-      {Array.from({ length: SPEC.carrierRollers }, (_, i) => (
-        <Cyl key={i} r={0.1} l={0.3} axis="x" m={K.steel} position={[0, TR.yC + TR.R - 0.13, -1.2 + i * 1.2]} seg={12} />
-      ))}
-      {/* idler (front) with the hydraulic adjuster */}
-      <Cyl r={TR.R - 0.08} l={0.42} axis="x" m={K.under} position={[0, TR.yC, TR.half]} seg={24} />
-      {[-0.17, 0.17].map((x) => (
-        <Cyl key={x} r={TR.R - 0.03} l={0.06} axis="x" m={K.steel} position={[x, TR.yC, TR.half]} seg={28} />
-      ))}
-      {/* track adjuster cover and the frame's side plates with lightening holes */}
-      <Box s={[0.4, 0.3, 0.9]} m={K.under} position={[0, TR.yC + 0.05, TR.half - 0.75]} />
-      {[-0.26, 0.26].map((x) => (
-        <group key={x}>
-          <Box s={[0.02, 0.5, SPEC.tumbler - 0.6]} m={K.under} position={[x, 0.74, 0]} />
-          {[-1.2, 0, 1.2].map((z) => (
-            <Cyl key={z} r={0.12} l={0.03} axis="x" m={K.black} position={[x * 1.05, 0.76, z]} seg={14} />
-          ))}
+      {[-1, 1].map((sd) => (
+        <group key={sd}>
+          <Box s={[0.025, 0.2, TR.half * 2 - 1.0]} m={K.black} position={[sd * 0.34, yBot + 0.2, 0]} />
+          <Box s={[0.09, 0.025, TR.half * 2 - 1.0]} m={K.black} position={[sd * 0.3, yBot + 0.3, 0]} />
         </group>
       ))}
-      <Cyl r={0.2} l={0.48} axis="x" m={K.steel} position={[0, TR.yC, TR.half]} seg={16} />
-      {/* sprocket and travel motor (rear) with its guard */}
-      <Cyl r={TR.R - 0.1} l={0.16} axis="x" m={K.steel} position={[0, TR.yC, -TR.half]} seg={26} />
-      {Array.from({ length: 13 }, (_, i) => {
-        const a = (i / 13) * Math.PI * 2;
-        return <Box key={i} s={[0.12, 0.13, 0.11]} m={K.steel} position={[0, TR.yC + Math.cos(a) * (TR.R - 0.06), -TR.half + Math.sin(a) * (TR.R - 0.06)]} rotation={[-a, 0, 0]} />;
+      {/* carrier rollers on brackets */}
+      {Array.from({ length: SPEC.carrierRollers }, (_, i) => {
+        const z = -1.3 + i * 1.3;
+        return (
+          <group key={i}>
+            <Roller z={z} y={yTop - 0.1} r={0.09} top />
+            <Box s={[0.12, 0.16, 0.16]} m={K.under} position={[0.24, yTop - 0.2, z]} />
+          </group>
+        );
       })}
-      {Array.from({ length: 10 }, (_, i) => {
-        const a = (i / 10) * Math.PI * 2;
-        return <Cyl key={'b' + i} r={0.025} l={0.2} axis="x" seg={6} m={K.black} position={[0, TR.yC + Math.cos(a) * 0.3, -TR.half + Math.sin(a) * 0.3]} />;
-      })}
-      <Cyl r={0.42} l={0.5} axis="x" m={K.under} position={[0.38, TR.yC, -TR.half]} seg={20} />
-      <Box s={[0.08, 0.7, 0.9]} m={K.black} position={[0.66, TR.yC, -TR.half]} />
+      {/* idler (front): a rim on the chain with a centre flange between the links, the yoke, the recoil housing */}
+      <group position={[0, TR.yC, TR.half]}>
+        <Cyl r={TR.R - CHAIN_IN} l={0.3} axis="x" m={K.steel} seg={30} />
+        <Cyl r={TR.R - CHAIN_IN + 0.05} l={0.07} axis="x" m={K.steel} seg={30} />
+        {[-1, 1].map((sd) => (
+          <group key={sd}>
+            <Cyl r={0.3} l={0.08} axis="x" m={K.under} position={[sd * 0.19, 0, 0]} seg={20} />
+            <Cyl r={0.12} l={0.06} axis="x" m={K.black} position={[sd * 0.25, 0, 0]} seg={12} />
+            <Box s={[0.06, 0.26, 0.6]} m={K.under} position={[sd * 0.27, 0, -0.38]} />
+          </group>
+        ))}
+      </group>
+      <Cyl r={0.17} l={0.95} axis="z" m={K.under} position={[0, TR.yC, TR.half - 0.95]} seg={14} />
+      {/* sprocket (rear): toothed rim meshing with the bushings, hub, and the travel motor housing outside */}
+      <group position={[0, TR.yC, -TR.half]}>
+        <Cyl r={TR.R - CHAIN_IN - 0.02} l={0.12} axis="x" m={K.steel} seg={26} />
+        <Cyl r={0.32} l={0.36} axis="x" m={K.under} seg={20} />
+        {Array.from({ length: 13 }, (_, i) => {
+          const a = (i / 13) * Math.PI * 2;
+          const rr = TR.R - CHAIN_IN + 0.02;
+          return <Box key={i} s={[0.1, 0.12, 0.1]} m={K.steel} position={[0, Math.cos(a) * rr, Math.sin(a) * rr]} rotation={[-a, 0, 0]} />;
+        })}
+        {Array.from({ length: 10 }, (_, i) => {
+          const a = (i / 10) * Math.PI * 2;
+          return <Cyl key={'b' + i} r={0.022} l={0.42} axis="x" seg={6} m={K.black} position={[0, Math.cos(a) * 0.24, Math.sin(a) * 0.24]} />;
+        })}
+        <Cyl r={0.44} l={0.42} axis="x" m={K.under} position={[0.36, 0, 0]} seg={22} />
+        <Cyl r={0.3} l={0.1} axis="x" m={K.black} position={[0.6, 0, 0]} seg={18} />
+        {/* the motor guard plate */}
+        <Box s={[0.06, 0.62, 0.95]} m={K.black} position={[0.66, -0.05, 0.12]} />
+      </group>
     </group>
   );
 }
