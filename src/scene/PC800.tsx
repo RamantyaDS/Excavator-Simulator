@@ -7,7 +7,7 @@
 // teeth and side cutters, hoses along the boom. Cylinders and links follow the sim's joint angles every frame.
 import { Text } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
-import { useMemo, useRef } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { armLen, bucketCap, equipment, gauge } from '../sim/excavator';
 import { SPEC } from '../sim/spec';
@@ -89,7 +89,8 @@ const UNIT = new THREE.CylinderGeometry(1, 1, 1, 16);
 // ---------- undercarriage ----------
 // The track loop round the idler (front) and the sprocket (rear): shoe centres on a racetrack of radius R about the
 // wheel centres at height yC. The chain (links, bushings) runs on the inside of the shoes; the rollers ride on it.
-const TR = { R: 0.64, yC: 0.68, half: SPEC.tumbler / 2 + 0.05 };
+// brochure: sprocket to idler 4 500 mm, track length 5 810 mm, so the shoes run round 0.57 m from the wheel centres
+const TR = { R: 0.57, yC: 0.655, half: SPEC.tumbler / 2 };
 const LOOP = 2 * (TR.half * 2) + 2 * Math.PI * TR.R;
 const PITCH = LOOP / SPEC.shoesPerSide;
 /** Where the chain's inner face runs: the rollers, idler and sprocket rims touch it. */
@@ -115,9 +116,8 @@ function onLoop(s: number): [number, number, number] {
 }
 
 /** One track shoe with its piece of chain, centred on the loop: outward is −y, along the loop is +z. */
-function shoeGeometry() {
+function shoeGeometry(W: number) {
   const p = PITCH;
-  const W = 0.61;
   const cylX = (r: number, l: number, seg = 10) => new THREE.CylinderGeometry(r, r, l, seg).rotateZ(Math.PI / 2);
   const parts = [
     // the plate, slightly shorter than the pitch so the shoes show their joints, with a chamfered end
@@ -143,7 +143,9 @@ function shoeGeometry() {
 function Track({ side }: { side: number }) {
   const shoes = useRef<THREE.InstancedMesh>(null);
   const n = SPEC.shoesPerSide;
-  const geo = useMemo(shoeGeometry, []);
+  // the shoes chosen in the menu (610, 810 or 1010 mm): the geometry follows when they change
+  const [shoeMm, setShoeMm] = useState(ex.shoe);
+  const geo = useMemo(() => shoeGeometry(shoeMm / 1000), [shoeMm]);
   const m = useMemo(() => new THREE.Matrix4(), []);
   const q = useMemo(() => new THREE.Quaternion(), []);
   const ax = useMemo(() => new THREE.Vector3(1, 0, 0), []);
@@ -151,6 +153,10 @@ function Track({ side }: { side: number }) {
   const one = useMemo(() => new THREE.Vector3(1, 1, 1), []);
   const last = useRef(NaN);
   useFrame(() => {
+    if (ex.shoe !== shoeMm) {
+      setShoeMm(ex.shoe);
+      last.current = NaN;
+    }
     const run = side > 0 ? trackRun.l : trackRun.r;
     if (run === last.current) return;
     last.current = run;
@@ -162,7 +168,7 @@ function Track({ side }: { side: number }) {
     }
     shoes.current!.instanceMatrix.needsUpdate = true;
   });
-  return <instancedMesh ref={shoes} args={[geo, K.shoe, n]} castShadow receiveShadow frustumCulled={false} />;
+  return <instancedMesh key={shoeMm} ref={shoes} args={[geo, K.shoe, n]} castShadow receiveShadow frustumCulled={false} />;
 }
 
 function mergeBoxes(gs: THREE.BufferGeometry[]) {

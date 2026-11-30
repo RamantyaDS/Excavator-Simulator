@@ -259,7 +259,8 @@ export function create(): Exc {
     relief: false,
     fuelL: 980 * 0.8,
     armId: 'a36',
-    shoe: 610,
+    // 810 mm double grouser: the factory option for soft ground (the dig site has peat and swamp)
+    shoe: 810,
     tool: 'bucket',
     gaugeWide: true,
     under: 'track',
