@@ -1,6 +1,6 @@
 import { Environment, Lightformer, Sky, Stars } from '@react-three/drei';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { Bloom, EffectComposer, N8AO } from '@react-three/postprocessing';
+import { Bloom, EffectComposer, N8AO, SMAA } from '@react-three/postprocessing';
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { applyHeld, padLook } from '../input';
@@ -238,7 +238,7 @@ export function ZoneContent({ drive = true }: { drive?: boolean }) {
 
 export function Experience() {
   return (
-    <Canvas shadows dpr={[1, MAX_DPR]} camera={{ position: [30, 20, -30], fov: 50, near: 0.2, far: 1500 }} gl={{ antialias: true }}>
+    <Canvas shadows dpr={[1, MAX_DPR]} camera={{ position: [30, 20, -30], fov: 50, near: 0.2, far: 1500 }} gl={{ antialias: !FULL }}>
       <color attach="background" args={[NIGHT ? '#070c16' : '#bcd3e6']} />
       <fog attach="fog" args={[NIGHT ? '#0a111d' : '#c7d4dd', 140, 700]} />
       <SkyDome />
@@ -253,9 +253,11 @@ export function Experience() {
       <Weather />
       <ZoneContent />
       {FULL ? (
-        <EffectComposer>
+        <EffectComposer multisampling={0}>
+          {/* SMAA smooths the edges: the composer's default 8× multisampling looked the same but held an integrated GPU to ~24 fps */}
           <N8AO aoRadius={1.4} intensity={2} distanceFalloff={0.6} halfRes quality="performance" aoSamples={10} denoiseSamples={4} />
           <Bloom mipmapBlur luminanceThreshold={1.15} intensity={0.35} />
+          <SMAA />
         </EffectComposer>
       ) : (
         <></>
